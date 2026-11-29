@@ -14,14 +14,21 @@ function esc(text) {
   return String(text ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 }
 
+function _normalizeHref(raw) {
+  return /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+}
+
 function linkify(text) {
-  return esc(text).replace(/https?:\/\/[^\s<>&"]+/g, (raw) => {
+  const pattern = /(?:https?:\/\/|(?<![@\w.])(?:[a-z0-9-]+\.)+(?:ru|su|рф|com|org|net|io|dev|edu|info|me|ly|cc|gg)(?:\/[^\s<>&"]*)?)/gi;
+  return esc(text).replace(pattern, (raw) => {
     let clean = raw.replace(/[.,;:!?]+$/, '');
     while (clean.endsWith(')') && clean.split('(').length < clean.split(')').length) {
       clean = clean.slice(0, -1).replace(/[.,;:!?]+$/, '');
     }
+    if (!clean) return raw;
     const tail = raw.slice(clean.length);
-    return `<button type="button" class="inline-link" data-action="open-link" data-url="${clean}">${clean}</button>${tail}`;
+    const href = _normalizeHref(clean);
+    return `<button type="button" class="inline-link" data-action="open-link" data-url="${href}">${clean}</button>${tail}`;
   });
 }
 
@@ -215,9 +222,70 @@ function applyTelegramTheme(webApp) {
       document.documentElement.style.setProperty(`--tg-theme-${name.replaceAll('_', '-')}`, value);
     }
   }
+  try {
+    webApp.setHeaderColor?.('secondary_bg_color');
+    webApp.setBackgroundColor?.('secondary_bg_color');
+    webApp.setBottomBarColor?.('section_bg_color');
+  } catch {
+    // В старых клиентах часть цветовых методов недоступна
+  }
 }
 
 function bindTheme(webApp) {
   applyTelegramTheme(webApp);
   webApp?.onEvent?.('themeChanged', () => applyTelegramTheme(webApp));
+}
+
+function applyViewportInsets(webApp) {
+  if (!webApp) return;
+  const root = document.documentElement;
+  const safe = webApp.safeAreaInset ?? {};
+  const content = webApp.contentSafeAreaInset ?? {};
+  root.classList.toggle('is-fullscreen', Boolean(webApp.isFullscreen));
+  if (typeof safe.top === 'number') root.style.setProperty('--tg-safe-top', `${safe.top}px`);
+  if (typeof safe.bottom === 'number') root.style.setProperty('--tg-safe-bottom', `${safe.bottom}px`);
+  if (typeof content.top === 'number') root.style.setProperty('--tg-content-top', `${content.top}px`);
+  if (typeof content.bottom === 'number') root.style.setProperty('--tg-content-bottom', `${content.bottom}px`);
+}
+
+function bindViewport(webApp) {
+  if (!webApp) return;
+  applyViewportInsets(webApp);
+  webApp.onEvent?.('safeAreaChanged', () => applyViewportInsets(webApp));
+  webApp.onEvent?.('contentSafeAreaChanged', () => applyViewportInsets(webApp));
+  webApp.onEvent?.('fullscreenChanged', () => applyViewportInsets(webApp));
+  const preferFull = readStorage('tg_fullscreen') === true;
+  if (webApp.isFullscreen && !preferFull && webApp.isVersionAtLeast?.('8.0')) {
+    try {
+      webApp.exitFullscreen?.();
+    } catch {
+      // Если клиент не дал выйти из полноэкранного режима, спасут --tg-safe-top и --tg-content-top
+    }
+  }
+}
+
+function bindSheetSwipe(onClose) {
+  let drag = null;
+  document.addEventListener('touchstart', (event) => {
+    const grip = event.target.closest('.sheet-grip, .sheet-head');
+    const sheet = event.target.closest('.sheet');
+    if (grip && sheet && sheet.scrollTop <= 0) {
+      drag = { y: event.touches[0].clientY, sheet };
+    } else {
+      drag = null;
+    }
+  }, { passive: true });
+  document.addEventListener('touchmove', (event) => {
+    if (!drag) return;
+    const dy = event.touches[0].clientY - drag.y;
+    if (dy > 0) drag.sheet.style.transform = `translateY(${Math.min(dy, 180)}px)`;
+  }, { passive: true });
+  document.addEventListener('touchend', (event) => {
+    if (!drag) return;
+    const dy = event.changedTouches[0].clientY - drag.y;
+    const { sheet } = drag;
+    drag = null;
+    sheet.style.transform = '';
+    if (dy > 72) onClose();
+  }, { passive: true });
 }
