@@ -55,6 +55,8 @@ const state = {
   gradesLoadedFor: '',
   gradeSubject: 0,
   gradeFilter: 'all',
+  gradeReverse: false,
+  searchQuery: '',
 };
 
 function activeSubgroup() {
@@ -120,6 +122,8 @@ function heroState() {
       dayEnd,
       progress: Math.round(((now.minutes - start) / (end - start)) * 100),
       danger: current.danger,
+      targetDate: now.date,
+      targetStart: current.start,
     };
   }
 
@@ -134,19 +138,29 @@ function heroState() {
       until: upcoming.start,
       dayEnd,
       danger: upcoming.danger,
+      targetDate: now.date,
+      targetStart: upcoming.start,
     };
   }
 
   const next = nextStudyDay(now.date);
   if (!next) return { eyebrow: 'Пар пока не видно', title: 'В расписании пусто', meta: '' };
-  const first = attending(next)[0];
+  const nextEntries = attending(next).filter((entry) => entry.start);
+  const first = nextEntries[0] ?? attending(next)[0];
+  const lastNext = nextEntries[nextEntries.length - 1];
+  const nextSummary = nextEntries.length && lastNext?.end
+    ? `${nextEntries.length} ${plural(nextEntries.length, 'пара', 'пары', 'пар')} · до ${lastNext.end}`
+    : '';
   const when = relativeDay(next.date) ?? shortDate(next.date);
   const arrive = first.pair ? `к ${first.pair} паре` : 'к началу';
   return {
     eyebrow: entries.length ? 'На сегодня всё' : 'Сегодня пар нет',
     title: `${when} ${arrive}, в ${first.start}`,
-    meta: first.subject,
+    meta: [first.room ? roomLabel(first.room) : '', first.subject].filter(Boolean).join(' · '),
+    dayEnd: nextSummary,
     danger: first.danger,
+    targetDate: next.date,
+    targetStart: first.start,
   };
 }
 
@@ -208,14 +222,12 @@ function renderHead() {
   const sgLabel = viewSg ? `п/г ${viewSg}` : 'обе п/г';
   const showReturn = state.selected && state.selected !== defaultDate();
   const sessionLabel = sessionChipLabel();
+  const statusLine = [today?.week ? WEEK_NAMES[today.week] : '', note.text].filter(Boolean).join(' · ');
   const chips = [
-    today?.week ? `<span class="chip">${WEEK_NAMES[today.week]}</span>` : '',
     `<button class="chip chip-button ${isPreview ? 'chip-preview' : ''}" data-action="cycle-subgroup" title="Переключить показ подгруппы">${isPreview ? '👀 ' : ''}${sgLabel}</button>`,
     today?.short ? '<span class="chip chip-short">✂️ сокращённый день</span>' : '',
     sessionLabel ? `<button class="chip chip-button chip-session" data-action="session">${esc(sessionLabel)}</button>` : '',
-    state.data?.pair_times ? '<button class="chip chip-button" data-action="bells">🕒 Звонки</button>' : '',
     showReturn ? '<button class="chip chip-button chip-return" data-action="go-today">↩ К сегодня</button>' : '',
-    '<button class="chip chip-button" data-action="settings">⚙️ Настройки</button>',
   ].join('');
   const warning = note.stale || !state.data.portal_ok || state.loadFailed
     ? `<p class="banner">${state.loadFailed ? 'Нет связи, показываю сохранённые данные.' : 'Портал давно не отвечал, свежие замены могут не отображаться.'}</p>`
@@ -225,14 +237,23 @@ function renderHead() {
     : '';
   return `
     <header class="head">
-      <h1>${esc(fullDate(now.date))}</h1>
-      <div class="head-meta">${chips}<span>${esc(note.text)}</span></div>
+      <div class="head-top">
+        <h1>${esc(fullDate(now.date))}</h1>
+        <div class="head-actions">
+          <button class="icon-btn" data-action="open-search" aria-label="Поиск" title="Поиск по расписанию и ДЗ">🔍</button>
+          ${state.data?.pair_times ? '<button class="icon-btn" data-action="bells" aria-label="Звонки" title="Расписание звонков">🕒</button>' : ''}
+          <button class="icon-btn" data-action="settings" aria-label="Настройки" title="Настройки">⚙️</button>
+        </div>
+      </div>
+      ${statusLine ? `<p class="head-sub">${esc(statusLine)}</p>` : ''}
+      <div class="head-meta">${chips}</div>
       ${warning}${previewNotice}
     </header>`;
 }
 
 function renderStrip() {
   const today = mskNow().date;
+  const openHwDates = new Set(allHomework().filter((item) => !item.done).map((item) => item.due));
   const days = state.data.days.filter((day) => dateParts(day.date).weekday !== 0 || day.date === today);
   const parts = [];
   let prevMonth = null;
@@ -242,12 +263,14 @@ function renderStrip() {
     else if (index && weekday === 1) parts.push('<i class="strip-week"></i>');
     prevMonth = month;
     const classes = ['strip-day', day.date === state.selected ? 'is-active' : '', day.date === today ? 'is-today' : ''].join(' ');
-    const changed = visible(day).some((entry) => entry.status !== 'normal');
-    const hasSession = sessionEventsFor(day.date).length > 0;
+    const changed = day.date >= today && visible(day).some((entry) => entry.status !== 'normal');
+    const hasSession = day.date >= today && sessionEventsFor(day.date).length > 0;
+    const hasHw = day.date >= today && openHwDates.has(day.date);
     const hazard = attending(day).some((entry) => entry.danger) ? '<i class="hazard">!</i>' : '';
+    const dot = hasSession ? '<i class="dot dot-session"></i>' : changed ? '<i class="dot"></i>' : hasHw ? '<i class="dot dot-hw"></i>' : '';
     parts.push(`
       <button class="${classes}" data-action="day" data-date="${day.date}" aria-pressed="${day.date === state.selected}">
-        <small>${WEEKDAYS_SHORT[weekday]}</small><b>${number}</b>${hasSession ? '<i class="dot dot-session"></i>' : changed ? '<i class="dot"></i>' : ''}${hazard}
+        <small>${WEEKDAYS_SHORT[weekday]}</small><b>${number}</b>${dot}${hazard}
       </button>`);
   });
   return `<div class="strip" id="strip">${parts.join('')}</div>`;
@@ -296,7 +319,10 @@ function renderLesson(day, entry, isNow, isPast) {
   const pairLabel = entry.pair ? `${entry.pair} пара` : 'Вне сетки';
   const sub = entry.subgroup && !activeSubgroup() ? ` · п/г ${entry.subgroup}` : '';
   const tag = status ? `<span class="tag tag-${status.tone}">${status.label}</span>` : '';
-  const details = [entry.teacher, roomLabel(entry.room)].filter(Boolean).join(' · ');
+  const details = [
+    entry.room ? `<span class="lesson-room">${esc(roomLabel(entry.room))}</span>` : '',
+    entry.teacher ? esc(entry.teacher) : '',
+  ].filter(Boolean).join(' · ');
   const note = entry.note ? `<p>${esc(entry.note)}</p>` : '';
   const was = entry.was ? `<p>Вместо: ${esc(entry.was)}</p>` : '';
   const tasks = homeworkFor(day.date, entry.subject)
@@ -307,18 +333,19 @@ function renderLesson(day, entry, isNow, isPast) {
     : `<button class="hw-add" data-action="add-hw" data-subject="${esc(entry.subject)}" data-after="${day.date}">+ ДЗ</button>`;
   const classes = [
     'lesson',
+    'is-clickable',
     entry.status === 'cancelled' ? 'is-cancelled' : '',
     isNow ? 'is-now' : '',
     isPast ? 'is-past' : '',
     entry.danger ? 'is-danger' : '',
   ].join(' ');
   return `
-    <article class="${classes}">
+    <article class="${classes}" data-action="lesson-detail" data-date="${day.date}" data-pair="${entry.pair ?? ''}" data-start="${esc(entry.start)}" data-subject="${esc(entry.subject)}">
       <div class="lesson-time"><b>${esc(entry.start)}</b><span>${esc(entry.end)}</span></div>
       <div class="lesson-body" style="--subject:${subjectColor(entry.subject)}">
         <div class="lesson-top"><span>${pairLabel}${sub}</span>${tag}${manualTag(entry)}${dangerTag(entry)}</div>
         <h3>${esc(entry.subject)}</h3>
-        ${details ? `<p>${esc(details)}</p>` : ''}${note}${was}${topicLine(day, entry)}
+        ${details ? `<p>${details}</p>` : ''}${note}${was}${topicLine(day, entry)}
         <div class="lesson-foot">${tasks}${addButton}</div>
       </div>
     </article>`;
@@ -331,19 +358,21 @@ function renderDayList() {
   const title = relative ?? `${WEEKDAYS[dateParts(day.date).weekday]}`;
   const { day: number, month } = dateParts(day.date);
   const small = `${number} ${MONTHS[month]}${day.week ? ` · ${WEEK_NAMES[day.week].split(' ')[0]}` : ''}${day.short ? ' · сокращённый' : ''}${day.stage ? ` · ${day.stage}` : ''}`;
-  const heading = `<h2 class="section-title"><span>${esc(title)}</span><small>${esc(small)}</small></h2>`;
-
   const sessionCards = sessionEventsFor(day.date).map((item) => `
     <article class="lesson is-session">
       <div class="lesson-time"><b>${esc(item.time || '—')}</b><span>${esc(item.kind || 'Сессия')}</span></div>
       <div class="lesson-body" style="--subject:var(--accent)">
         <div class="lesson-top"><span class="tag tag-info">🎓 ${esc(item.kind || 'Сессия')}</span></div>
         <h3>${esc(item.subject)}</h3>
-        ${item.room ? `<p>${esc(roomLabel(item.room))}</p>` : ''}
+        ${item.room ? `<p><span class="lesson-room">${esc(roomLabel(item.room))}</span></p>` : ''}
       </div>
     </article>`);
 
   const entries = visible(day);
+  const copyBtn = entries.length || sessionCards.length
+    ? '<button class="copy-day-btn" data-action="copy-day" title="Скопировать расписание дня">📋</button>'
+    : '';
+  const heading = `<h2 class="section-title"><span>${esc(title)}</span><span class="section-side"><small>${esc(small)}</small>${copyBtn}</span></h2>`;
   if (!entries.length && !sessionCards.length) {
     const reason = day.holiday ? `<strong>${esc(day.holiday)}</strong>Пар нет` : '<strong>Пар нет</strong>Можно выдохнуть';
     return `${heading}<div class="empty">${reason}</div>`;
@@ -368,7 +397,7 @@ function renderDayList() {
 
 function renderSchedule() {
   const danger = heroState().danger ? ' is-danger' : '';
-  return `${renderHead()}<section class="hero${danger}" id="hero">${renderHero()}</section>${renderStrip()}<div id="day-list">${renderDayList()}</div>`;
+  return `${renderHead()}<section class="hero${danger}" id="hero" role="button" tabindex="0" data-action="hero-tap">${renderHero()}</section>${renderStrip()}<div id="day-list">${renderDayList()}</div>`;
 }
 
 function upcomingChanges() {
@@ -381,7 +410,7 @@ function upcomingChanges() {
 
 function renderChanges() {
   const items = upcomingChanges();
-  const heading = '<h1 class="section-title" style="margin-top:2px;font-size:25px">Замены</h1>';
+  const heading = '<h1 class="section-title page-title">Замены</h1>';
   if (!items.length) {
     return `${heading}<div class="empty"><strong>Замен нет</strong>Как только появятся, бот напишет в личные сообщения.<br>${esc(freshnessNote().text)}</div>`;
   }
@@ -471,7 +500,7 @@ function renderHomework() {
         ${done.map(renderHomeworkItem).join('')}
       ` : ''}`
     : '';
-  const heading = '<h1 class="section-title" style="margin-top:2px;font-size:25px">Домашка</h1>';
+  const heading = '<h1 class="section-title page-title">Домашка</h1>';
   const empty = homework.length ? '' : '<div class="empty"><strong>Пока пусто</strong>Нажми плюс или «+ ДЗ» у пары: срок подставится сам, по следующей паре предмета.</div>';
   const filteredEmpty = homework.length && !open.length && filter !== 'all'
     ? '<div class="empty"><strong>По этому фильтру пусто</strong></div>'
@@ -506,10 +535,10 @@ function renderGrades() {
   const switcher = subjects.length > 1
     ? `<div class="grade-tiles">${subjects.map((subject, i) => {
         const debts = (subject.missing_works ?? []).length;
-        const badge = debts ? `<span class="grade-tile-debt">−${debts}</span>` : '';
+        const badge = debts ? `<span class="grade-tile-debt">⚠ ${debts}</span>` : '';
         const score = subject.final || subject.average || '—';
         return `
-          <button class="grade-tile ${i === index ? 'is-active' : ''}" data-action="grade-subject" data-index="${i}" aria-pressed="${i === index}">
+          <button class="grade-tile tone-${gradeTone(score)} ${i === index ? 'is-active' : ''}" data-action="grade-subject" data-index="${i}" aria-pressed="${i === index}">
             <div class="grade-tile-top"><strong>${esc(subject.short ?? subject.title)}</strong>${badge}</div>
             <span>${subject.final ? 'итог ' : 'ср. '}${esc(score)}</span>
           </button>`;
@@ -519,12 +548,23 @@ function renderGrades() {
   return heading + switcher + renderSubjectGrades(subjects[index]);
 }
 
+function isMixedMark(mark) {
+  return /^н\/.+$/i.test(String(mark || '').trim());
+}
+
 function isMissedMark(mark) {
   return /^(?:-|н(?:\/.*)?)$/i.test(String(mark || '').trim());
 }
 
 function isAbsenceOrExcuse(mark) {
   return /^(?:-|н(?:\/.*)?|б|у)$/i.test(String(mark || '').trim());
+}
+
+function isMarkedEntry(grades, mark) {
+  const value = String(mark || '').trim();
+  if (!value) return false;
+  if (grades.graded) return !/^[нбу]$/i.test(value) || isMixedMark(value);
+  return value === '+';
 }
 
 function lessonMark(grades, lesson) {
@@ -555,13 +595,14 @@ function renderSubjectGrades(grades) {
     </div>`).join('');
   const missedCount = grades.lessons.filter((lesson) => isMissedMark(lesson.mark)).length;
   const absenceCount = grades.lessons.filter((lesson) => isAbsenceOrExcuse(lesson.mark)).length;
-  const markedCount = grades.lessons.filter((lesson) => lesson.mark && !isAbsenceOrExcuse(lesson.mark)).length;
+  const markedCount = grades.lessons.filter((lesson) => isMarkedEntry(grades, lesson.mark)).length;
   const filteredLessons = grades.lessons.filter((lesson) => {
     if (state.gradeFilter === 'absent') return isAbsenceOrExcuse(lesson.mark);
-    if (state.gradeFilter === 'marked') return Boolean(lesson.mark) && !isAbsenceOrExcuse(lesson.mark);
+    if (state.gradeFilter === 'marked') return isMarkedEntry(grades, lesson.mark);
     return true;
   });
-  const lessons = filteredLessons.map((lesson) => {
+  const ordered = state.gradeReverse ? [...filteredLessons].reverse() : filteredLessons;
+  const lessons = ordered.map((lesson) => {
     const when = lesson.date ? shortDate(lesson.date) : lesson.label;
     return `
       <div class="grade-lesson">
@@ -571,12 +612,12 @@ function renderSubjectGrades(grades) {
   }).join('');
   const gradeFilterChip = (key, label) => `<button class="chip chip-button ${state.gradeFilter === key ? 'chip-return' : ''}" data-action="grade-filter" data-filter="${key}">${label}</button>`;
   const journalFilters = grades.lessons.length
-    ? `<div class="hw-filters">${gradeFilterChip('all', `Все (${grades.lessons.length})`)}${absenceCount ? gradeFilterChip('absent', `Пропуски (${absenceCount})`) : ''}${markedCount ? gradeFilterChip('marked', grades.graded ? `С оценкой (${markedCount})` : `Был (${markedCount})`) : ''}</div>`
+    ? `<div class="hw-filters">${gradeFilterChip('all', `Все (${grades.lessons.length})`)}${absenceCount ? gradeFilterChip('absent', `Пропуски и ув. (${absenceCount})`) : ''}${markedCount ? gradeFilterChip('marked', grades.graded ? `С оценкой (${markedCount})` : `Был (${markedCount})`) : ''}</div>
+       <div class="grade-order-row"><button class="chip chip-button" data-action="toggle-grade-sort">${state.gradeReverse ? '↑ Сначала старые' : '↓ Сначала новые'}</button></div>`
     : '';
   let second;
   if (grades.graded) {
-    const marked = grades.lessons.filter((lesson) => lesson.mark && !/^[нбу]$/i.test(String(lesson.mark).trim())).length;
-    second = `<p><b>${marked}</b> ${plural(marked, 'оценка', 'оценки', 'оценок')}${missedCount ? ` · <span class="grade-missed">${missedCount} ${plural(missedCount, 'пропуск', 'пропуска', 'пропусков')}</span>` : ''}</p>`;
+    second = `<p><b>${markedCount}</b> ${plural(markedCount, 'оценка', 'оценки', 'оценок')}${missedCount ? ` · <span class="grade-missed">${missedCount} ${plural(missedCount, 'пропуск', 'пропуска', 'пропусков')}</span>` : ''}</p>`;
   } else {
     second = `
       <p><b>${esc(grades.attendance || '—')}%</b> посещаемость${missedCount ? ` · ${missedCount} ${plural(missedCount, 'пропуск', 'пропуска', 'пропусков')}` : ''}</p>
@@ -787,12 +828,26 @@ function closeSheetSafely() {
   closeSheet();
 }
 
+function sheetShell(title, body, sticky = '') {
+  return `
+    <div class="sheet-back" data-action="close-sheet"></div>
+    <section class="sheet" role="dialog" aria-label="${esc(title)}">
+      <div class="sheet-grip"></div>
+      <div class="sheet-head">
+        <h2>${title}</h2>
+        <button type="button" class="sheet-close" data-action="close-sheet" aria-label="Закрыть">×</button>
+      </div>
+      ${body}
+      ${sticky ? `<div class="sheet-sticky">${sticky}</div>` : ''}
+    </section>`;
+}
+
 function renderBellsSheet() {
   const times = state.data?.pair_times;
   if (!times) return '';
   const today = findDay(mskNow().date);
   const weekday = dateParts(mskNow().date).weekday;
-  const activeMode = today?.short ? 'short' : weekday === 6 ? 'saturday' : 'regular';
+  const activeMode = today?.short ? 'short' : weekday === 6 ? 'saturday' : weekday === 0 ? '' : 'regular';
   const block = (key, title) => {
     const rows = (times[key] ?? [])
       .map((row) => `<div class="bell-row"><span>${row.pair} пара</span><b>${esc(row.start)}–${esc(row.end)}</b></div>`)
@@ -801,33 +856,19 @@ function renderBellsSheet() {
       <span class="field-label">${esc(title)}${activeMode === key ? ' · сегодня' : ''}</span>
       <section class="grade-card">${rows}</section>`;
   };
-  return `
-    <div class="sheet-back" data-action="close-sheet"></div>
-    <section class="sheet" role="dialog" aria-label="Расписание звонков">
-      <div class="sheet-grip"></div>
-      <h2>Расписание звонков</h2>
-      ${block('regular', 'Будни')}
-      ${block('saturday', 'Суббота (по 1 часу)')}
-      ${block('short', 'Сокращённый день (по 45 минут)')}
-    </section>`;
+  return sheetShell('Расписание звонков', `${block('regular', 'Будни')}${block('saturday', 'Суббота (по 1 часу)')}${block('short', 'Сокращённый день (по 45 минут)')}`);
 }
 
 function renderViewHomeworkSheet(item) {
   if (!item) return '';
   const meta = `${relativeDay(item.due) ?? shortDate(item.due)} · ${item.shared ? (item.subgroup ? `общее · п/г ${item.subgroup}` : 'общее') : 'личное'}`;
-  return `
-    <div class="sheet-back" data-action="close-sheet"></div>
-    <section class="sheet" role="dialog" aria-label="Домашнее задание">
-      <div class="sheet-grip"></div>
-      <h2>${esc(item.subject)}</h2>
-      <span class="field-label">${esc(meta)}</span>
-      <div class="hw-view-text">${linkify(item.text)}</div>
-      <div class="sheet-actions">
-        <button class="primary" data-action="toggle-hw-sheet" data-id="${esc(item.id)}">${item.done ? '↩ Вернуть в работу' : '✓ Сделано'}</button>
-        ${item.shared ? '' : `<button class="secondary-btn" data-action="edit-hw" data-id="${esc(item.id)}">✏️ Редактировать</button>`}
-        <button class="secondary-btn" data-action="goto-homework">Все задания →</button>
-      </div>
-    </section>`;
+  const sticky = `
+    <div class="sheet-actions">
+      <button class="primary" data-action="toggle-hw-sheet" data-id="${esc(item.id)}">${item.done ? '↩ Вернуть в работу' : '✓ Сделано'}</button>
+      ${item.shared ? '' : `<button class="secondary-btn" data-action="edit-hw" data-id="${esc(item.id)}">✏️ Редактировать</button>`}
+      <button class="secondary-btn" data-action="goto-homework">Все задания →</button>
+    </div>`;
+  return sheetShell(esc(item.subject), `<span class="field-label">${esc(meta)}</span><div class="hw-view-text">${linkify(item.text)}</div>`, sticky);
 }
 
 function renderSessionSheet() {
@@ -849,38 +890,167 @@ function renderSessionSheet() {
         <span class="tag ${tone}">${esc(item.kind)}</span>
       </div>`;
   }).join('');
-  const period = session.start
-    ? `${shortDate(session.start)}${session.end ? ` – ${shortDate(session.end)}` : ''}`
-    : '';
+  const period = session.start ? `${shortDate(session.start)}${session.end ? ` – ${shortDate(session.end)}` : ''}` : '';
   const vac = session.vacation
     ? `<span class="field-label">${esc(session.vacation.title)}: ${esc(shortDate(session.vacation.start))} – ${esc(shortDate(session.vacation.end))}</span>`
     : '';
-  return `
-    <div class="sheet-back" data-action="close-sheet"></div>
-    <section class="sheet" role="dialog" aria-label="Сессия">
-      <div class="sheet-grip"></div>
-      <h2>🎓 ${esc(session.title || 'Сессия')}</h2>
-      ${period ? `<span class="field-label">Сроки: ${esc(period)}</span>` : ''}
-      ${vac}
-      ${rows ? `<span class="field-label">Точные даты и время</span><section class="grade-card">${rows}</section>` : ''}
-      ${attestations ? `<span class="field-label">Что сдаём (${session.term} семестр)</span><section class="grade-card">${attestations}</section>` : ''}
-    </section>`;
+  const body = `
+    ${period ? `<span class="field-label">Сроки: ${esc(period)}</span>` : ''}
+    ${vac}
+    ${rows ? `<span class="field-label">Точные даты и время</span><section class="grade-card">${rows}</section>` : ''}
+    ${attestations ? `<span class="field-label">Что сдаём (${session.term} семестр)</span><section class="grade-card">${attestations}</section>` : ''}`;
+  return sheetShell(`🎓 ${esc(session.title || 'Сессия')}`, body);
+}
+
+function matchingGradeSubject(subjectName) {
+  if (!state.grades) return -1;
+  const subjects = state.grades.subjects ?? [state.grades];
+  const words = subjectName.toLowerCase().replaceAll('ё', 'е').split(/[^а-яa-z0-9]+/i).filter(Boolean);
+  const acronymAll = words.map((w) => w[0]).join('');
+  const acronymMain = words.filter((w) => w.length > 1).map((w) => w[0]).join('');
+  const low = subjectName.toLowerCase();
+  return subjects.findIndex((s) => {
+    const short = (s.short ?? '').toLowerCase().replaceAll('ё', 'е');
+    const titleHead = (s.title ?? '').split('·')[0].toLowerCase().replaceAll('ё', 'е').trim();
+    if (short && (low.includes(short) || short === acronymAll || short === acronymMain)) return true;
+    const stems = titleHead.split(/\s+/).filter((w) => w.length >= 4).map((w) => w.slice(0, -1));
+    return stems.some((stem) => low.includes(stem));
+  });
+}
+
+function renderLessonSheet(draft) {
+  const day = findDay(draft.date);
+  const entry = day ? visible(day).find((e) => String(e.pair ?? '') === String(draft.pair ?? '') && e.start === draft.start && e.subject === draft.subject) : null;
+  if (!entry) return '';
+  const time = entry.end ? `${entry.start}–${entry.end}` : `с ${entry.start}`;
+  const info = [entry.pair ? `${entry.pair} пара` : 'Вне сетки', time, entry.room ? roomLabel(entry.room) : '', entry.teacher].filter(Boolean).join(' · ');
+  const topic = day ? topicLine(day, entry) : '';
+  const openHw = homeworkFor(day.date, entry.subject);
+  const hwHtml = openHw.map((item) => `<button class="hw-pill" data-action="view-hw" data-id="${esc(item.id)}">ДЗ: ${esc(item.text)}</button>`).join('');
+  const gIdx = matchingGradeSubject(entry.subject);
+  const subjects = state.grades?.subjects ?? (state.grades ? [state.grades] : []);
+  const g = gIdx >= 0 ? subjects[gIdx] : null;
+  const gradeCard = g
+    ? `<span class="field-label">Твои оценки по предмету</span>
+       <section class="grade-card">
+         <div class="grade-row"><span>Средний балл / итог</span><b>${esc(g.average || '—')}${g.final ? ` · итог ${esc(g.final)}` : ''}</b></div>
+         ${g.missing_works?.length ? `<div class="grade-row"><span>Не сдано в группе</span><span class="tag tag-danger">${g.missing_works.length}</span></div>` : ''}
+       </section>`
+    : '';
+  const body = `
+    <span class="field-label">${esc(shortDate(day.date))} · ${esc(info)}</span>
+    ${entry.was ? `<p class="muted">Вместо: ${esc(entry.was)}</p>` : ''}
+    ${topic}
+    ${hwHtml ? `<span class="field-label">Задания на этот день</span><div class="lesson-foot">${hwHtml}</div>` : ''}
+    ${gradeCard}`;
+  const sticky = `
+    <div class="sheet-actions">
+      ${entry.status !== 'cancelled' ? `<button class="primary" data-action="add-hw" data-subject="${esc(entry.subject)}" data-after="${day.date}">+ Добавить ДЗ</button>` : ''}
+      ${g ? `<button class="secondary-btn" data-action="goto-grade-subject" data-index="${gIdx}">📊 К оценкам предмета →</button>` : ''}
+    </div>`;
+  return sheetShell(esc(entry.subject), body, sticky);
+}
+
+function renderSearchResults(query) {
+  const q = query.trim().toLowerCase().replaceAll('ё', 'е');
+  const today = mskNow().date;
+  if (!q) {
+    const subjects = (state.data?.subjects ?? []).slice(0, 8)
+      .map((s) => `<button class="choice" data-action="search-pick" data-query="${esc(s)}">${esc(s)}</button>`)
+      .join('');
+    return subjects ? `<span class="field-label">Предметы</span><div class="choices">${subjects}</div>` : '';
+  }
+  const hits = [];
+  for (const day of state.data?.days ?? []) {
+    if (day.date < today) continue;
+    for (const entry of attending(day)) {
+      const hay = `${entry.subject} ${entry.teacher} ${entry.room}`.toLowerCase().replaceAll('ё', 'е');
+      if (hay.includes(q)) {
+        hits.push({ day: day.date, entry });
+        if (hits.length >= 12) break;
+      }
+    }
+    if (hits.length >= 12) break;
+  }
+  const hwHits = allHomework().filter((h) => `${h.subject} ${h.text}`.toLowerCase().replaceAll('ё', 'е').includes(q)).slice(0, 5);
+  const rows = hits.map(({ day, entry }) => `
+    <button class="search-hit" data-action="jump-day" data-date="${day}" data-start="${esc(entry.start)}">
+      <strong>${esc(shortDate(day))} · ${esc(entry.start)} · ${esc(entry.subject)}</strong>
+      <span>${esc([roomLabel(entry.room), entry.teacher].filter(Boolean).join(' · ') || 'в расписании')}</span>
+    </button>`).join('');
+  const hwRows = hwHits.map((h) => `
+    <button class="search-hit" data-action="view-hw" data-id="${esc(h.id)}">
+      <strong>ДЗ · ${esc(h.subject)} (${esc(shortDate(h.due))})</strong>
+      <span>${esc(h.text)}</span>
+    </button>`).join('');
+  if (!rows && !hwRows) return '<p class="grade-empty-note">Ничего не найдено</p>';
+  return `${rows ? `<span class="field-label">Ближайшие пары</span><section class="grade-card">${rows}</section>` : ''}
+    ${hwRows ? `<span class="field-label">Домашка</span><section class="grade-card">${hwRows}</section>` : ''}`;
+}
+
+function renderSearchSheet() {
+  const body = `
+    <input class="input" id="search-input" type="search" value="${esc(state.searchQuery)}" placeholder="Предмет, преподаватель или аудитория…">
+    <div id="search-results">${renderSearchResults(state.searchQuery)}</div>`;
+  return sheetShell('🔍 Поиск', body);
+}
+
+function renderSettingsSheet() {
+  const sgLabel = subgroup ? `${subgroup} подгруппа` : 'обе подгруппы';
+  const viewSg = activeSubgroup();
+  const isFull = Boolean(tg?.isFullscreen);
+  const canFull = Boolean(tg?.isVersionAtLeast?.('8.0') && tg?.requestFullscreen);
+  const canHome = Boolean(tg?.addToHomeScreen);
+  const noBotHint = !fromBot && !gradesKey
+    ? '<p class="banner banner-info">Приложение открыто из списка чатов. Чтобы подтянулись твоя подгруппа и оценки, открой его один раз через кнопку «Расписание» внутри чата с ботом.</p>'
+    : '';
+  const body = `
+    ${noBotHint}
+    <span class="field-label">Текущий режим</span>
+    <section class="grade-card">
+      <div class="grade-row"><span>Подгруппа уведомлений</span><b>${esc(sgLabel)}</b></div>
+      <div class="grade-row"><span>Просмотр сейчас</span><b>${viewSg ? `${viewSg} п/г` : 'обе п/г'}</b></div>
+    </section>
+    <div class="sheet-actions">
+      <button class="secondary-btn" data-action="cycle-subgroup">👀 Переключить показ подгруппы</button>
+      ${canFull ? `<button class="secondary-btn" data-action="toggle-fullscreen">${isFull ? '↙ Свернуть из фулл-скрина' : '↗ Открыть на весь экран'}</button>` : ''}
+      ${canHome ? '<button class="secondary-btn" data-action="add-home">📲 Ярлык на экран телефона</button>' : ''}
+      <button class="secondary-btn" data-action="refresh-data">🔄 Обновить расписание и оценки</button>
+    </div>`;
+  const sticky = state.data?.bot
+    ? '<button class="primary" data-action="bot-settings">⚙️ Уведомления и смена подгруппы в боте →</button>'
+    : '';
+  return sheetShell('Настройки', body, sticky);
 }
 
 function renderSheet() {
   const draft = state.draft;
   if (!draft) return;
+  const root = document.getElementById('sheet-root');
   if (draft.type === 'bells') {
-    document.getElementById('sheet-root').innerHTML = renderBellsSheet();
+    root.innerHTML = renderBellsSheet();
     return;
   }
   if (draft.type === 'session') {
-    document.getElementById('sheet-root').innerHTML = renderSessionSheet();
+    root.innerHTML = renderSessionSheet();
+    return;
+  }
+  if (draft.type === 'lesson') {
+    root.innerHTML = renderLessonSheet(draft);
+    return;
+  }
+  if (draft.type === 'search') {
+    root.innerHTML = renderSearchSheet();
+    document.getElementById('search-input')?.focus();
+    return;
+  }
+  if (draft.type === 'settings') {
+    root.innerHTML = renderSettingsSheet();
     return;
   }
   if (draft.type === 'view-hw') {
     const item = allHomework().find((other) => other.id === draft.id);
-    document.getElementById('sheet-root').innerHTML = renderViewHomeworkSheet(item);
+    root.innerHTML = renderViewHomeworkSheet(item);
     return;
   }
   const subjects = state.data.subjects
@@ -890,23 +1060,20 @@ function renderSheet() {
   const dueChoices = options
     .map((iso, index) => `<button class="choice ${iso === draft.due ? 'is-active' : ''}" data-action="draft-due" data-date="${iso}">${index ? '' : 'След. пара · '}${esc(shortDate(iso))}</button>`)
     .join('');
-  document.getElementById('sheet-root').innerHTML = `
-    <div class="sheet-back" data-action="close-sheet"></div>
-    <section class="sheet" role="dialog" aria-label="Задание">
-      <div class="sheet-grip"></div>
-      <h2>${draft.id ? 'Задание' : 'Новое задание'}</h2>
-      <span class="field-label">Предмет</span>
-      <div class="choices choices-scroll">${subjects}</div>
-      <label class="field-label" for="hw-text">Что задали</label>
-      <textarea class="input" id="hw-text" maxlength="${HW_MAX_TEXT}" placeholder="Например: выучить параграф 4, задачи 1–5">${esc(draft.text)}</textarea>
-      <span class="field-label">Срок</span>
-      ${dueChoices ? `<div class="choices" style="margin-bottom:8px">${dueChoices}</div>` : ''}
-      <input class="input" id="hw-due" type="date" value="${esc(draft.due)}" aria-label="Срок сдачи">
-      <div class="sheet-actions">
-        <button class="primary" data-action="save-hw">${draft.id ? 'Сохранить' : 'Добавить'}</button>
-        ${draft.id ? `<button class="danger-btn" data-action="delete-hw" data-id="${esc(draft.id)}">🗑 Удалить задание</button>` : ''}
-      </div>
-    </section>`;
+  const body = `
+    <span class="field-label">Предмет</span>
+    <div class="choices choices-scroll">${subjects}</div>
+    <label class="field-label" for="hw-text">Что задали</label>
+    <textarea class="input" id="hw-text" maxlength="${HW_MAX_TEXT}" placeholder="Например: выучить параграф 4, задачи 1–5">${esc(draft.text)}</textarea>
+    <span class="field-label">Срок</span>
+    ${dueChoices ? `<div class="choices" style="margin-bottom:8px">${dueChoices}</div>` : ''}
+    <input class="input" id="hw-due" type="date" value="${esc(draft.due)}" aria-label="Срок сдачи">`;
+  const sticky = `
+    <div class="sheet-actions">
+      <button class="primary" data-action="save-hw">${draft.id ? 'Сохранить' : 'Добавить'}</button>
+      ${draft.id ? `<button class="danger-btn" data-action="delete-hw" data-id="${esc(draft.id)}">🗑 Удалить задание</button>` : ''}
+    </div>`;
+  root.innerHTML = sheetShell(draft.id ? 'Задание' : 'Новое задание', body, sticky);
   document.querySelector('.choices-scroll .is-active')?.scrollIntoView({ inline: 'center', block: 'nearest' });
 }
 
@@ -917,13 +1084,92 @@ function keepDraftText() {
   if (due) state.draft.due = due.value;
 }
 
+function pulseLesson(start) {
+  const card = [...document.querySelectorAll('#day-list .lesson')].find((el) => el.dataset.start === start)
+    ?? document.querySelector('#day-list .lesson.is-now');
+  if (!card) return;
+  card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  card.classList.remove('is-pulse');
+  void card.offsetWidth;
+  card.classList.add('is-pulse');
+}
+
 const actions = {
   tab({ tab }) {
+    if (state.tab === tab && tab === 'schedule') {
+      state.selected = defaultDate();
+      closeSheet();
+      render();
+      revealSelectedDay('smooth');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      haptic();
+      return;
+    }
     state.tab = tab;
     closeSheet();
     render();
     if (tab === 'schedule') revealSelectedDay();
     window.scrollTo(0, 0);
+    haptic();
+  },
+  'hero-tap'() {
+    const hero = heroState();
+    if (!hero.targetDate) return;
+    if (state.selected !== hero.targetDate) {
+      state.selected = hero.targetDate;
+      render();
+      revealSelectedDay('smooth');
+    }
+    pulseLesson(hero.targetStart);
+    haptic();
+  },
+  'copy-day'() {
+    const day = findDay(state.selected);
+    if (!day) return;
+    const lines = [`📅 ${fullDate(day.date)}`];
+    for (const ev of sessionEventsFor(day.date)) {
+      lines.push(`🎓 ${ev.time || ''} ${ev.subject}${ev.room ? ` (${roomLabel(ev.room)})` : ''}`.trim());
+    }
+    for (const e of attending(day)) {
+      const place = [roomLabel(e.room), e.teacher].filter(Boolean).join(', ');
+      lines.push(`${e.start}${e.end ? `–${e.end}` : ''} · ${e.subject}${place ? ` (${place})` : ''}`);
+    }
+    const text = lines.join('\n');
+    navigator.clipboard?.writeText(text).then(() => toast('Расписание дня скопировано')).catch(() => toast('Не удалось скопировать'));
+    haptic();
+  },
+  'lesson-detail'({ date, pair, start, subject }) {
+    openSheet({ type: 'lesson', date, pair, start, subject });
+    haptic();
+  },
+  'goto-grade-subject'({ index }) {
+    state.gradeSubject = Number(index);
+    state.gradeFilter = 'all';
+    state.tab = 'grades';
+    closeSheet();
+    render();
+    window.scrollTo(0, 0);
+    haptic();
+  },
+  'open-search'() {
+    openSheet({ type: 'search' });
+    haptic();
+  },
+  'search-pick'({ query }) {
+    state.searchQuery = query;
+    const input = document.getElementById('search-input');
+    if (input) input.value = query;
+    const res = document.getElementById('search-results');
+    if (res) res.innerHTML = renderSearchResults(query);
+    haptic();
+  },
+  'jump-day'({ date, start }) {
+    closeSheet();
+    state.tab = 'schedule';
+    state.selected = date;
+    render();
+    revealSelectedDay('smooth');
+    pulseLesson(start);
     haptic();
   },
   'grade-subject'({ index }) {
@@ -934,6 +1180,11 @@ const actions = {
   },
   'grade-filter'({ filter }) {
     state.gradeFilter = filter;
+    render();
+    haptic();
+  },
+  'toggle-grade-sort'() {
+    state.gradeReverse = !state.gradeReverse;
     render();
     haptic();
   },
@@ -950,6 +1201,7 @@ const actions = {
     const current = activeSubgroup();
     state.viewSubgroup = order[(order.indexOf(current) + 1) % order.length];
     render();
+    if (state.draft?.type === 'settings') renderSheet();
     revealSelectedDay();
     haptic();
   },
@@ -1023,7 +1275,31 @@ const actions = {
     closeSheetSafely();
   },
   settings() {
-    // Настройки живут в боте: кнопка открывает чат с ним, бот присылает переключатели
+    openSheet({ type: 'settings' });
+    haptic();
+  },
+  'toggle-fullscreen'() {
+    if (!tg?.isVersionAtLeast?.('8.0')) return;
+    if (tg.isFullscreen) {
+      writeStorage('tg_fullscreen', false);
+      tg.exitFullscreen?.();
+    } else {
+      writeStorage('tg_fullscreen', true);
+      tg.requestFullscreen?.();
+    }
+    setTimeout(() => { if (state.draft?.type === 'settings') renderSheet(); }, 180);
+  },
+  'add-home'() {
+    tg?.addToHomeScreen?.();
+    closeSheet();
+  },
+  async 'refresh-data'() {
+    closeSheet();
+    state.gradesLoadedFor = '';
+    await Promise.all([loadData(), loadGrades()]);
+    toast('Данные обновлены');
+  },
+  'bot-settings'() {
     const bot = state.data?.bot;
     if (!bot) {
       toast('Настройки появятся после обновления данных');
@@ -1032,7 +1308,6 @@ const actions = {
     const link = `https://t.me/${bot}?start=settings`;
     if (tg?.openTelegramLink) {
       tg.openTelegramLink(link);
-      // Иначе приложение остаётся поверх чата и присланных переключателей не видно
       tg.close();
     } else window.open(link, '_blank');
   },
@@ -1107,6 +1382,14 @@ function bindEvents() {
     const target = event.target.closest('[data-action]');
     if (target) actions[target.dataset.action]?.(target.dataset);
   });
+  document.addEventListener('input', (event) => {
+    if (event.target.id === 'search-input') {
+      state.searchQuery = event.target.value;
+      const res = document.getElementById('search-results');
+      if (res) res.innerHTML = renderSearchResults(state.searchQuery);
+    }
+  });
+  bindSheetSwipe(closeSheetSafely);
   let touch = null;
   document.addEventListener('touchstart', (event) => {
     const inList = event.target.closest('#day-list');
@@ -1125,6 +1408,7 @@ function connectTelegram() {
   if (tg || !webApp?.initData) return;
   tg = webApp;
   bindTheme(tg);
+  bindViewport(tg);
   tg.ready();
   tg.expand();
   if (tg.isVersionAtLeast('7.7')) tg.disableVerticalSwipes();
