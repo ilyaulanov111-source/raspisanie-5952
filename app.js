@@ -440,9 +440,11 @@ function renderSharedHomeworkItem(item) {
       <button class="hw-check" data-action="toggle-hw" data-id="${esc(item.id)}" aria-pressed="${item.done}" aria-label="Отметить выполненным">
         <svg viewBox="0 0 24 24"><path d="M5 12.5 10 17.5 19 7.5"/></svg>
       </button>
-      <div class="hw-main" role="button" tabindex="0" data-action="view-hw" data-id="${esc(item.id)}">
-        <strong>${esc(item.subject)} · ${esc(relativeDay(item.due) ?? shortDate(item.due))}</strong>
-        <span>${linkify(item.text)}</span>
+      <div class="hw-main">
+        <button type="button" class="hw-head-btn" data-action="view-hw" data-id="${esc(item.id)}">
+          <strong>${esc(item.subject)} · ${esc(relativeDay(item.due) ?? shortDate(item.due))}</strong>
+        </button>
+        <div class="hw-text" data-action="view-hw" data-id="${esc(item.id)}">${linkify(item.text)}</div>
       </div>
       <i class="hw-shared-mark">${item.subgroup ? `п/г ${item.subgroup}` : 'общее'}</i>
     </article>`;
@@ -455,9 +457,11 @@ function renderHomeworkItem(item) {
       <button class="hw-check" data-action="toggle-hw" data-id="${esc(item.id)}" aria-pressed="${item.done}" aria-label="Отметить выполненным">
         <svg viewBox="0 0 24 24"><path d="M5 12.5 10 17.5 19 7.5"/></svg>
       </button>
-      <div class="hw-main" role="button" tabindex="0" data-action="edit-hw" data-id="${esc(item.id)}">
-        <strong>${esc(item.subject)} · ${esc(relativeDay(item.due) ?? shortDate(item.due))}</strong>
-        <span>${linkify(item.text)}</span>
+      <div class="hw-main">
+        <button type="button" class="hw-head-btn" data-action="edit-hw" data-id="${esc(item.id)}">
+          <strong>${esc(item.subject)} · ${esc(relativeDay(item.due) ?? shortDate(item.due))}</strong>
+        </button>
+        <div class="hw-text" data-action="edit-hw" data-id="${esc(item.id)}">${linkify(item.text)}</div>
       </div>
     </article>`;
 }
@@ -519,6 +523,18 @@ function gradeTone(value) {
   return 'low';
 }
 
+function allMissingWorks() {
+  if (!state.grades) return [];
+  const subjects = state.grades.subjects ?? [state.grades];
+  return subjects
+    .map((subject, index) => ({
+      index,
+      short: subject.short ?? subject.title,
+      works: subject.missing_works ?? [],
+    }))
+    .filter((item) => item.works.length);
+}
+
 function renderGrades() {
   const heading = '<h1 class="section-title page-title">Оценки</h1>';
   if (!gradesKey) {
@@ -532,6 +548,18 @@ function renderGrades() {
   // Раньше в файле был один предмет без списка
   const subjects = state.grades.subjects ?? [state.grades];
   const index = Math.min(state.gradeSubject, subjects.length - 1);
+  const debtsList = allMissingWorks();
+  const totalDebts = debtsList.reduce((sum, item) => sum + item.works.length, 0);
+  const debtSummary = subjects.length > 1 && totalDebts
+    ? `<section class="debt-summary">
+         <div class="debt-summary-head"><strong>📌 Перед сессией · не сдано работ: ${totalDebts}</strong></div>
+         <div class="debt-chips">${debtsList.map((item) => `
+           <button class="debt-chip" data-action="grade-subject" data-index="${item.index}">
+             <b>${esc(item.short)}:</b> ${esc(item.works.join(', '))}
+           </button>`).join('')}
+         </div>
+       </section>`
+    : '';
   const switcher = subjects.length > 1
     ? `<div class="grade-tiles">${subjects.map((subject, i) => {
         const debts = (subject.missing_works ?? []).length;
@@ -545,7 +573,7 @@ function renderGrades() {
       }).join('')}
       </div>`
     : '';
-  return heading + switcher + renderSubjectGrades(subjects[index]);
+  return heading + debtSummary + switcher + renderSubjectGrades(subjects[index]);
 }
 
 function isMixedMark(mark) {
@@ -612,8 +640,7 @@ function renderSubjectGrades(grades) {
   }).join('');
   const gradeFilterChip = (key, label) => `<button class="chip chip-button ${state.gradeFilter === key ? 'chip-return' : ''}" data-action="grade-filter" data-filter="${key}">${label}</button>`;
   const journalFilters = grades.lessons.length
-    ? `<div class="hw-filters">${gradeFilterChip('all', `Все (${grades.lessons.length})`)}${absenceCount ? gradeFilterChip('absent', `Пропуски и ув. (${absenceCount})`) : ''}${markedCount ? gradeFilterChip('marked', grades.graded ? `С оценкой (${markedCount})` : `Был (${markedCount})`) : ''}</div>
-       <div class="grade-order-row"><button class="chip chip-button" data-action="toggle-grade-sort">${state.gradeReverse ? '↑ Сначала старые' : '↓ Сначала новые'}</button></div>`
+    ? `<div class="hw-filters">${gradeFilterChip('all', `Все (${grades.lessons.length})`)}${absenceCount ? gradeFilterChip('absent', `Пропуски и ув. (${absenceCount})`) : ''}${markedCount ? gradeFilterChip('marked', grades.graded ? `С оценкой (${markedCount})` : `Был (${markedCount})`) : ''}</div>`
     : '';
   let second;
   if (grades.graded) {
@@ -635,7 +662,7 @@ function renderSubjectGrades(grades) {
     </section>
     ${missing ? `<h2 class="hw-group is-late">Не сдано в группе (${grades.missing_works.length})</h2><section class="grade-card">${missing}</section>` : ''}
     ${works ? `<h2 class="hw-group">${esc(grades.works_title ?? 'Практические работы')}</h2><section class="grade-card">${works}</section>` : ''}
-    ${grades.lessons.length ? `<h2 class="hw-group">Журнал занятий</h2>${journalFilters}<section class="grade-card">${lessons || '<p class="grade-empty-note">По этому фильтру записей нет</p>'}</section>` : ''}`;
+    ${grades.lessons.length ? `<h2 class="hw-group hw-group-row"><span>Журнал занятий</span><button class="sort-btn" data-action="toggle-grade-sort">${state.gradeReverse ? '↑ Сначала старые' : '↓ Сначала новые'}</button></h2>${journalFilters}<section class="grade-card">${lessons || '<p class="grade-empty-note">По этому фильтру записей нет</p>'}</section>` : ''}`;
 }
 
 function dateLabelShort(iso) {
@@ -880,13 +907,28 @@ function renderSessionSheet() {
     <div class="grade-lesson">
       <div><strong>${esc(shortDate(item.date))}${item.time ? ` · ${esc(item.time)}` : ''} · ${esc(item.kind || 'Сессия')}</strong><span>${esc(item.subject)}${item.room ? ` · ${esc(roomLabel(item.room))}` : ''}</span></div>
     </div>`).join('');
+  const subjects = state.grades?.subjects ?? (state.grades ? [state.grades] : []);
+  const debtsList = allMissingWorks();
+  const totalDebts = debtsList.reduce((sum, item) => sum + item.works.length, 0);
+  const debtCard = totalDebts
+    ? `<span class="field-label">Не сдано по таблицам (${totalDebts})</span>
+       <section class="grade-card">${debtsList.map((item) => `
+         <button class="search-hit" data-action="goto-grade-subject" data-index="${item.index}">
+           <strong>${esc(item.short)}</strong>
+           <span>${esc(item.works.join(', '))}</span>
+         </button>`).join('')}</section>`
+    : '';
   const attestations = (session.attestations ?? []).map((item) => {
     const scheduled = events.find((ev) => ev.subject.toLowerCase().includes(item.subject.toLowerCase()));
-    const when = scheduled ? ` · ${shortDate(scheduled.date)}${scheduled.time ? ` в ${scheduled.time}` : ''}` : '';
+    const when = scheduled ? `${shortDate(scheduled.date)}${scheduled.time ? ` в ${scheduled.time}` : ''}` : '';
+    const gIdx = matchingGradeSubject(item.subject);
+    const g = gIdx >= 0 ? subjects[gIdx] : null;
+    const gradeMeta = g ? `ср. ${g.average || '—'}${g.missing_works?.length ? ` · не сдано: ${g.missing_works.length}` : ''}` : '';
+    const meta = [item.teacher, when, gradeMeta].filter(Boolean).join(' · ') || 'учебный план 5952';
     const tone = item.kind === 'Экзамен' ? 'tag-warn' : 'tag-muted';
     return `
       <div class="grade-lesson">
-        <div><strong>${esc(item.subject)}</strong><span>${esc([item.teacher, when.slice(3)].filter(Boolean).join(' · ') || 'учебный план 5952')}</span></div>
+        <div><strong>${esc(item.subject)}</strong><span>${esc(meta)}</span></div>
         <span class="tag ${tone}">${esc(item.kind)}</span>
       </div>`;
   }).join('');
@@ -897,9 +939,13 @@ function renderSessionSheet() {
   const body = `
     ${period ? `<span class="field-label">Сроки: ${esc(period)}</span>` : ''}
     ${vac}
+    ${debtCard}
     ${rows ? `<span class="field-label">Точные даты и время</span><section class="grade-card">${rows}</section>` : ''}
     ${attestations ? `<span class="field-label">Что сдаём (${session.term} семестр)</span><section class="grade-card">${attestations}</section>` : ''}`;
-  return sheetShell(`🎓 ${esc(session.title || 'Сессия')}`, body);
+  const sticky = totalDebts
+    ? '<button class="primary" data-action="goto-grade-subject" data-index="0">📊 Открыть «Оценки» и закрыть долги →</button>'
+    : '';
+  return sheetShell(`🎓 ${esc(session.title || 'Сессия')}`, body, sticky);
 }
 
 function matchingGradeSubject(subjectName) {
