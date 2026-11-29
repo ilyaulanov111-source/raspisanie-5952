@@ -155,7 +155,7 @@ function heroState() {
   const arrive = first.pair ? `к ${first.pair} паре` : 'к началу';
   return {
     eyebrow: entries.length ? 'На сегодня всё' : 'Сегодня пар нет',
-    title: `${when} ${arrive}, в ${first.start}`,
+    title: `${when} ${arrive}, ${first.start}`,
     meta: [first.room ? roomLabel(first.room) : '', first.subject].filter(Boolean).join(' · '),
     dayEnd: nextSummary,
     danger: first.danger,
@@ -168,16 +168,19 @@ function renderHero() {
   const hero = heroState();
   document.getElementById('hero')?.classList.toggle('is-danger', Boolean(hero.danger));
   const warning = hero.danger ? '<span class="hero-hazard">⚠ ОПАСНОСТЬ</span>' : '';
+  const topRight = hero.dayEnd ? `<span class="hero-badge">${esc(hero.dayEnd)}</span>` : '';
   const timing = hero.left
     ? `<div class="hero-left"><span>${esc(hero.left)}</span><span>${esc(hero.until)}</span></div>`
     : '';
-  const summary = hero.dayEnd ? `<p class="hero-summary">${esc(hero.dayEnd)}</p>` : '';
   const bar = hero.progress === undefined ? '' : `<div class="hero-bar"><i style="width:${hero.progress}%"></i></div>`;
   return `
-    <p class="hero-eyebrow">${esc(hero.eyebrow)}${warning}</p>
+    <div class="hero-top">
+      <p class="hero-eyebrow">${esc(hero.eyebrow)}${warning}</p>
+      ${topRight}
+    </div>
     <h2 class="hero-title">${esc(hero.title)}</h2>
     ${hero.meta ? `<p class="hero-meta">${esc(hero.meta)}</p>` : ''}
-    ${summary}${timing}${bar}`;
+    ${timing}${bar}`;
 }
 
 function freshnessNote() {
