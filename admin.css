@@ -477,6 +477,10 @@
 
 select.input {
   appearance: auto;
+  padding-right: 28px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .locked {
@@ -506,6 +510,12 @@ select.input {
 
 .search-input {
   margin: 14px 0 8px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.status-link {
+  cursor: pointer;
 }
 
 .accordion-head {
