@@ -110,7 +110,7 @@ function systemStatus() {
     return { tone: 'warn', title: 'Портал молчит', text: `${count} подряд без ответа` };
   }
   if (pending) {
-    return { tone: 'warn', title: `Заявок: ${pending}`, text: 'Ждут твоего решения во вкладке «Люди»' };
+    return { tone: 'warn', title: `Заявок: ${pending}`, text: 'Ждут твоего решения во вкладке «Люди» →', tab: 'people' };
   }
   const next = portal.next_check ? `, следующая проверка ${dateLabel(portal.next_check)}` : '';
   return { tone: 'ok', title: 'Всё спокойно', text: `Портал отвечал ${dateLabel(portal.last_success)}${next}` };
@@ -118,8 +118,9 @@ function systemStatus() {
 
 function renderStatusCard() {
   const status = systemStatus();
+  const action = status.tab ? `data-action="tab" data-tab="${status.tab}" role="button" tabindex="0"` : '';
   return `
-    <section class="status status-${status.tone}">
+    <section class="status status-${status.tone} ${status.tab ? 'status-link' : ''}" ${action}>
       <i class="status-light"></i>
       <div>
         <h2>${esc(status.title)}</h2>
@@ -430,9 +431,9 @@ function renderHomework() {
   const items = state.panel.homework;
   const today = mskNow().date;
   const rows = items.map((item) => `
-    <article class="hw-item admin-hw ${item.due < today ? 'is-done' : ''}">
+    <article class="hw-item admin-hw">
       <button class="hw-main" data-action="hw-open" data-id="${item.id}">
-        <strong>${esc(item.subject)} · ${esc(relativeDay(item.due) ?? shortDate(item.due))}${item.subgroup ? ` · п/г ${item.subgroup}` : ''}</strong>
+        <strong>${esc(item.subject)} · ${esc(relativeDay(item.due) ?? shortDate(item.due))}${item.subgroup ? ` · п/г ${item.subgroup}` : ''}${item.due < today ? ' · <span class="tag tag-danger">просрочено</span>' : ''}</strong>
         <span>${esc(item.text)}</span>
       </button>
       <button class="hw-remove" data-action="hw-delete" data-id="${item.id}" aria-label="Удалить">×</button>
@@ -765,7 +766,7 @@ function renderManualSheet(draft) {
     })
     .join('');
   const selectedEntry = draft.pair ? byPair.get(draft.pair) : null;
-  const availableKinds = selectedEntry
+  const availableKinds = !draft.pair || selectedEntry
     ? ['cancelled', 'remote', 'replaced', 'room']
     : ['added'];
   const effectiveKind = availableKinds.includes(draft.kind) ? draft.kind : availableKinds[0];
@@ -804,7 +805,10 @@ function renderSheet() {
     poll: renderPollSheet,
     short: renderShortSheet,
   };
-  const content = renderers[state.draft.type](state.draft);
+  const content = renderers[state.draft.type](state.draft).replace(
+    /<h2>([\s\S]*?)<\/h2>/,
+    '<div class="sheet-head"><h2>$1</h2><button type="button" class="sheet-close" data-action="close-sheet" aria-label="Закрыть">×</button></div>',
+  );
   document.getElementById('sheet-root').innerHTML = `
     <div class="sheet-back" data-action="close-sheet"></div>
     <section class="sheet" role="dialog"><div class="sheet-grip"></div>${content}</section>`;
@@ -1041,10 +1045,13 @@ const actions = {
   },
   'manual-new'() {
     const first = studyDays()[0];
-    openSheet({ type: 'manual', date: first?.date ?? '', pair: null, kind: 'cancelled', text: '', room: '' });
+    const firstPair = first?.entries?.find((entry) => entry.pair)?.pair ?? null;
+    openSheet({ type: 'manual', date: first?.date ?? '', pair: firstPair, kind: 'cancelled', text: '', room: '' });
   },
   'draft-date'({ date }) {
-    updateDraft({ date, pair: null, kind: 'cancelled' });
+    const day = studyDays().find((item) => item.date === date);
+    const firstPair = day?.entries?.find((entry) => entry.pair)?.pair ?? null;
+    updateDraft({ date, pair: firstPair, kind: 'cancelled' });
   },
   'draft-pair'({ pair }) {
     const num = Number(pair);
@@ -1101,6 +1108,7 @@ function bindEvents() {
       if (list) list.innerHTML = renderPeopleList();
     }
   });
+  bindSheetSwipe(closeSheet);
 }
 
 function connectTelegram() {
@@ -1108,6 +1116,7 @@ function connectTelegram() {
   if (tg || !webApp || webApp.platform === 'unknown') return;
   tg = webApp;
   bindTheme(tg);
+  bindViewport(tg);
   tg.ready();
   tg.expand();
   if (tg.isVersionAtLeast('7.7')) tg.disableVerticalSwipes();
