@@ -208,7 +208,8 @@ p {
 .inline-link {
   color: var(--info);
   text-decoration: underline;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: normal;
   text-align: left;
 }
 
@@ -1001,11 +1002,19 @@ p {
   color: var(--hint);
 }
 
-.hw-main > span {
+.hw-head-btn {
+  display: block;
+  width: 100%;
+  text-align: left;
+}
+
+.hw-main > span,
+.hw-text {
   display: block;
   margin-top: 1px;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+  cursor: pointer;
 }
 
 .hw-item.is-done .hw-main span {
@@ -1188,7 +1197,8 @@ p {
   grid-auto-columns: max-content;
   grid-template-rows: repeat(2, auto);
   margin: 0 -16px;
-  padding: 0 28px 2px 16px;
+  padding: 0 32px 2px 16px;
+  scroll-padding-inline: 16px;
   overflow-x: auto;
   scrollbar-width: none;
   -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 24px), transparent 100%);
@@ -1427,8 +1437,48 @@ textarea.input {
   font-size: 13px;
 }
 
-.grade-order-row {
+.hw-group-row {
   display: flex;
-  justify-content: flex-end;
-  margin: 6px 0 8px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sort-btn {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--hint);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.debt-summary {
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  background: rgba(229, 72, 77, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(229, 72, 77, 0.35);
+}
+
+.debt-summary-head {
+  color: var(--danger);
+  font-size: 13.5px;
+}
+
+.debt-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.debt-chip {
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 12.5px;
+  text-align: left;
 }
