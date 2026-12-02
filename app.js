@@ -16,6 +16,7 @@ const STATUS = {
   remote: { label: 'дистанционно', tone: 'info' },
   replaced: { label: 'замена', tone: 'warn' },
   added: { label: 'новая пара', tone: 'warn' },
+  moved: { label: 'перенос', tone: 'info' },
   room: { label: 'другая аудитория', tone: 'warn' },
 };
 
@@ -377,7 +378,7 @@ function renderDayList() {
     : '';
   const heading = `<h2 class="section-title"><span>${esc(title)}</span><span class="section-side"><small>${esc(small)}</small>${copyBtn}</span></h2>`;
   if (!entries.length && !sessionCards.length) {
-    const reason = day.holiday ? `<strong>${esc(day.holiday)}</strong>Пар нет` : '<strong>Пар нет</strong>Можно выдохнуть';
+    const reason = day.holiday ? `<strong>🎉 ${esc(day.holiday)}</strong>Пар нет` : '<strong>Пар нет</strong>Можно выдохнуть';
     return `${heading}<div class="empty">${reason}</div>`;
   }
   const now = mskNow();
