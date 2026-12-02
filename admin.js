@@ -9,12 +9,14 @@ const EVENTS_SHOWN = 14;
 const DATE_CHOICES = 10;
 const KINDS = {
   cancelled: 'Отмена',
+  moved: 'Перенести пару',
   remote: 'Дистанционно',
   replaced: 'Другая пара',
   room: 'Другая аудитория',
   added: 'Новая пара',
 };
 const PAIR_NUMBERS = [1, 2, 3, 4, 5, 6];
+const HOLIDAY_PRESETS = ['Выходной день', 'Ярославов день', 'День здоровья', 'Занятия отменены'];
 const SESSION_KINDS = ['Экзамен', 'Зачёт', 'Консультация'];
 const STATUS_TITLES = {
   pending: 'Заявки',
@@ -469,14 +471,17 @@ function renderSessionCard() {
 }
 
 function renderAir() {
-  const rows = state.panel.manual.map((item) => `
-    <article class="hw-item admin-hw">
-      <div class="hw-main">
-        <strong>${esc(relativeDay(item.date) ?? shortDate(item.date))} · ${item.pair} пара · ${esc(KINDS[item.kind] ?? item.kind)}</strong>
-        <span>${esc([item.text, item.room].filter(Boolean).join(', ') || 'без пояснения')}</span>
-      </div>
-      <button class="hw-remove" data-action="manual-delete" data-id="${item.id}" aria-label="Отменить">×</button>
-    </article>`).join('');
+  const rows = state.panel.manual.map((item) => {
+    const slot = item.kind === 'moved' && item.to_pair ? `${item.pair} → ${item.to_pair} пара` : `${item.pair} пара`;
+    return `
+      <article class="hw-item admin-hw">
+        <div class="hw-main">
+          <strong>${esc(relativeDay(item.date) ?? shortDate(item.date))} · ${slot} · ${esc(KINDS[item.kind] ?? item.kind)}</strong>
+          <span>${esc([item.text, item.room].filter(Boolean).join(', ') || (item.kind === 'moved' ? 'перенос на свободную пару' : 'без пояснения'))}</span>
+        </div>
+        <button class="hw-remove" data-action="manual-delete" data-id="${item.id}" aria-label="Отменить">×</button>
+      </article>`;
+  }).join('');
   return `${renderHeading('Эфир')}
     <section class="card">
       <h3>Объявление всем</h3>
@@ -487,11 +492,12 @@ function renderAir() {
       </div>
     </section>
     ${renderPolls()}
+    ${renderHolidays()}
     ${renderShortDays()}
     ${renderSessionCard()}
     <section class="card">
       <h3>Ручные замены</h3>
-      <p class="muted">Узнал раньше портала? Добавь сам: все получат уведомление, а в расписании появится пометка.</p>
+      <p class="muted">Узнал раньше портала? Перенеси, отмени или замени пару: все получат уведомление, а в расписании сразу обновится.</p>
       ${rows}
       <button class="primary primary-soft" data-action="manual-new">⚡ Добавить замену</button>
     </section>`;
@@ -527,6 +533,24 @@ function renderPolls() {
       <h3>Опросы</h3>
       ${polls || '<p class="muted">Вопрос с вариантами-кнопками: у каждого один голос, итоги видишь здесь.</p>'}
       <button class="primary primary-soft" data-action="poll-new">📊 Новый опрос</button>
+    </section>`;
+}
+
+function renderHolidays() {
+  const rows = (state.panel.holidays ?? []).map((item) => `
+    <article class="hw-item admin-hw">
+      <div class="hw-main">
+        <strong>${esc(relativeDay(item.date) ?? shortDate(item.date))}</strong>
+        <span>🎉 ${esc(item.title)}</span>
+      </div>
+      <button class="hw-remove" data-action="holiday-del" data-date="${esc(item.date)}" aria-label="Отменить выходной">×</button>
+    </article>`).join('');
+  return `
+    <section class="card">
+      <h3>Выходные и отмена дней</h3>
+      <p class="muted">Сделай любой день праздником или отменой всех пар: у группы пропадут пары и лишние напоминания.</p>
+      ${rows}
+      <button class="primary primary-soft" data-action="holiday-new">🎉 Сделать выходной / отменить день</button>
     </section>`;
 }
 
@@ -751,6 +775,28 @@ function renderSessionSheet(draft) {
     <button class="primary" data-action="session-save">🎓 Добавить</button>`;
 }
 
+function renderHolidaySheet(draft) {
+  const days = studyDays();
+  const dateChoices = days
+    .map((day) => choice(day.date === draft.due, 'draft-date', `data-date="${day.date}"`, shortDate(day.date)))
+    .join('');
+  const presets = HOLIDAY_PRESETS
+    .map((title) => choice(title === draft.text, 'draft-holiday-title', `data-title="${esc(title)}"`, title))
+    .join('');
+  return `
+    <h2>Выходной или отмена дня</h2>
+    <p class="muted">На этот день не будет ни одной пары, а расписание и напоминания сразу обновятся.</p>
+    <span class="field-label">Быстрый выбор дня</span>
+    <div class="choices choices-scroll">${dateChoices}</div>
+    <label class="field-label" for="draft-due">Или любая дата</label>
+    <input class="input" id="draft-due" type="date" value="${esc(draft.due)}">
+    <span class="field-label">Повод / название</span>
+    <div class="choices" style="margin-bottom:8px">${presets}</div>
+    <input class="input" id="draft-text" maxlength="80" value="${esc(draft.text)}" placeholder="Например: Ярославов день">
+    <label class="switch"><input type="checkbox" id="draft-notify" ${draft.notify ? 'checked' : ''}><span>Сообщить всем в личку</span></label>
+    <button class="primary" data-action="holiday-save">🎉 Сделать выходным</button>`;
+}
+
 function renderManualSheet(draft) {
   const days = studyDays();
   const dateChoices = days
@@ -767,20 +813,35 @@ function renderManualSheet(draft) {
     .join('');
   const selectedEntry = draft.pair ? byPair.get(draft.pair) : null;
   const availableKinds = !draft.pair || selectedEntry
-    ? ['cancelled', 'remote', 'replaced', 'room']
+    ? ['cancelled', 'moved', 'remote', 'replaced', 'room']
     : ['added'];
   const effectiveKind = availableKinds.includes(draft.kind) ? draft.kind : availableKinds[0];
   draft.kind = effectiveKind;
   const kinds = availableKinds
     .map((kind) => choice(kind === effectiveKind, 'draft-kind', `data-kind="${kind}"`, KINDS[kind]))
     .join('');
+  const freePairs = PAIR_NUMBERS.filter((pair) => {
+    if (pair === draft.pair) return false;
+    const other = byPair.get(pair);
+    return !other || other.status === 'cancelled';
+  });
+  if (effectiveKind === 'moved' && (!draft.to_pair || !freePairs.includes(draft.to_pair))) {
+    draft.to_pair = freePairs[0] ?? null;
+  }
+  const toPairChoices = effectiveKind === 'moved'
+    ? (freePairs.length
+      ? freePairs.map((pair) => choice(pair === draft.to_pair, 'draft-to-pair', `data-pair="${pair}"`, `${pair} пара`)).join('')
+      : '<p class="muted">На этот день нет свободных пар для переноса</p>')
+    : '';
   const textLabel = {
     cancelled: 'Причина (необязательно)',
+    moved: 'Пояснение (необязательно)',
     replaced: 'Какая пара вместо',
     added: 'Какая пара (название, препод)',
     remote: 'Пояснение (необязательно)',
   }[effectiveKind];
-  const needsRoom = effectiveKind === 'replaced' || effectiveKind === 'room' || effectiveKind === 'added';
+  const needsRoom = ['replaced', 'room', 'added', 'moved'].includes(effectiveKind);
+  const roomLabelText = effectiveKind === 'moved' ? 'Аудитория (если изменилась)' : 'Аудитория';
   return `
     <h2>Ручная замена</h2>
     <span class="field-label">День</span>
@@ -789,8 +850,9 @@ function renderManualSheet(draft) {
     <div class="choices choices-column pair-grid">${pairChoices}</div>
     <span class="field-label">Что случилось</span>
     <div class="choices">${kinds}</div>
+    ${effectiveKind === 'moved' ? `<span class="field-label">На какую пару перенести</span><div class="choices">${toPairChoices}</div>` : ''}
     ${textLabel ? `<label class="field-label" for="draft-text">${textLabel}</label><input class="input" id="draft-text" maxlength="200" value="${esc(draft.text)}">` : ''}
-    ${needsRoom ? `<label class="field-label" for="draft-room">Аудитория</label><input class="input" id="draft-room" maxlength="60" value="${esc(draft.room)}">` : ''}
+    ${needsRoom ? `<label class="field-label" for="draft-room">${roomLabelText}</label><input class="input" id="draft-room" maxlength="60" value="${esc(draft.room)}">` : ''}
     <button class="primary" data-action="manual-save">Добавить и уведомить всех</button>`;
 }
 
@@ -802,6 +864,7 @@ function renderSheet() {
     approve: renderApproveSetupSheet,
     hideMulti: renderHideMultiSheet,
     session: renderSessionSheet,
+    holiday: renderHolidaySheet,
     poll: renderPollSheet,
     short: renderShortSheet,
   };
@@ -1027,6 +1090,25 @@ const actions = {
   'short-off'({ date }) {
     confirmThen('Вернуть обычное расписание на этот день?', () => send({ a: 'short_day', date, on: false }));
   },
+  'holiday-new'() {
+    const first = studyDays()[0];
+    openSheet({ type: 'holiday', due: first?.date ?? mskNow().date, text: 'Выходной день', notify: true });
+  },
+  'draft-holiday-title'({ title }) {
+    updateDraft({ text: title });
+  },
+  'holiday-save'() {
+    keepDraft();
+    const { due, text, notify } = state.draft;
+    if (!due) {
+      toast('Выбери дату');
+      return;
+    }
+    send({ a: 'holiday', date: due, title: text.trim() || 'Выходной', on: true, notify: Boolean(notify) });
+  },
+  'holiday-del'({ date }) {
+    confirmThen('Отменить выходной и вернуть пары на этот день?', () => send({ a: 'holiday', date, on: false, notify: true }));
+  },
   'draft-due'({ date }) {
     updateDraft({ due: date });
   },
@@ -1046,31 +1128,42 @@ const actions = {
   'manual-new'() {
     const first = studyDays()[0];
     const firstPair = first?.entries?.find((entry) => entry.pair)?.pair ?? null;
-    openSheet({ type: 'manual', date: first?.date ?? '', pair: firstPair, kind: 'cancelled', text: '', room: '' });
+    openSheet({ type: 'manual', date: first?.date ?? '', pair: firstPair, to_pair: null, kind: 'cancelled', text: '', room: '' });
   },
   'draft-date'({ date }) {
+    if (state.draft.type === 'holiday') {
+      updateDraft({ due: date });
+      return;
+    }
     const day = studyDays().find((item) => item.date === date);
     const firstPair = day?.entries?.find((entry) => entry.pair)?.pair ?? null;
-    updateDraft({ date, pair: firstPair, kind: 'cancelled' });
+    updateDraft({ date, pair: firstPair, to_pair: null, kind: 'cancelled' });
   },
   'draft-pair'({ pair }) {
     const num = Number(pair);
     const day = studyDays().find((item) => item.date === state.draft.date);
     const occupied = (day?.entries ?? []).some((entry) => entry.pair === num);
     const nextKind = occupied ? (state.draft.kind === 'added' ? 'cancelled' : state.draft.kind) : 'added';
-    updateDraft({ pair: num, kind: nextKind });
+    updateDraft({ pair: num, to_pair: null, kind: nextKind });
+  },
+  'draft-to-pair'({ pair }) {
+    updateDraft({ to_pair: Number(pair) });
   },
   'draft-kind'({ kind }) {
-    updateDraft({ kind, text: '', room: '' });
+    updateDraft({ kind, to_pair: null, text: '', room: '' });
   },
   'manual-save'() {
     keepDraft();
-    const { date, pair, kind, text, room } = state.draft;
+    const { date, pair, to_pair, kind, text, room } = state.draft;
     if (!date || !pair) {
       toast('Выбери день и пару');
       return;
     }
-    send({ a: 'manual_add', date, pair, kind, text: text.trim(), room: room.trim() });
+    if (kind === 'moved' && !to_pair) {
+      toast('Нет свободной пары для переноса');
+      return;
+    }
+    send({ a: 'manual_add', date, pair, to_pair: kind === 'moved' ? to_pair : 0, kind, text: text.trim(), room: room.trim() });
   },
   'manual-delete'({ id }) {
     confirmThen('Отменить замену и уведомить всех?', () => send({ a: 'manual_del', id: Number(id) }));
