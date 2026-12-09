@@ -78,7 +78,7 @@ function findDay(iso) {
 }
 
 function nextStudyDay(afterIso) {
-  return state.data.days.find((day) => day.date > afterIso && attending(day).length) ?? null;
+  return state.data.days.find((day) => day.date > afterIso && (attending(day).length || sessionEventsFor(day.date).length)) ?? null;
 }
 
 function nextLessonDates(subject, afterIso, limit) {
@@ -94,7 +94,8 @@ function defaultDate() {
   const today = findDay(now.date);
   const entries = today ? attending(today) : [];
   const hasMore = entries.some((entry) => toMinutes(entry.end || entry.start) > now.minutes);
-  if (hasMore) return now.date;
+  const hasMoreSession = sessionEventsFor(now.date).some((ev) => !ev.time || toMinutes(ev.time) + 120 > now.minutes);
+  if (hasMore || hasMoreSession) return now.date;
   return nextStudyDay(now.date)?.date ?? state.data.days[0]?.date ?? now.date;
 }
 
@@ -102,12 +103,14 @@ function heroState() {
   const now = mskNow();
   const today = findDay(now.date);
   const entries = (today ? attending(today) : []).filter((entry) => entry.start);
+  const todayEvents = sessionEventsFor(now.date);
   const remaining = entries.filter((entry) => toMinutes(entry.end || entry.start) > now.minutes);
   const lastEntry = remaining[remaining.length - 1];
   const dayEnd = remaining.length && lastEntry?.end
     ? `осталось ${remaining.length} ${plural(remaining.length, 'пара', 'пары', 'пар')} · до ${lastEntry.end}`
     : '';
   const place = (entry) => [roomLabel(entry.room), entry.teacher].filter(Boolean).join(' · ');
+  const sessionMeta = (ev) => [ev.room ? roomLabel(ev.room) : '', ev.teacher || ''].filter(Boolean).join(' · ');
   const pairName = (entry) => (entry.pair ? `${entry.pair} пара` : 'Занятие');
 
   const current = entries.find((entry) => entry.end && toMinutes(entry.start) <= now.minutes && now.minutes < toMinutes(entry.end));
@@ -128,7 +131,32 @@ function heroState() {
     };
   }
 
+  const ongoingExam = todayEvents.find((ev) => ev.time && toMinutes(ev.time) <= now.minutes && now.minutes < toMinutes(ev.time) + 120);
+  if (ongoingExam) {
+    return {
+      eyebrow: `Сейчас · ${ongoingExam.kind || 'Сессия'}`,
+      title: ongoingExam.subject,
+      meta: sessionMeta(ongoingExam),
+      until: ongoingExam.time,
+      targetDate: now.date,
+      targetStart: ongoingExam.time,
+    };
+  }
+
   const upcoming = entries.find((entry) => toMinutes(entry.start) > now.minutes);
+  const upcomingExam = todayEvents.find((ev) => ev.time && toMinutes(ev.time) > now.minutes);
+  if (upcomingExam && (!upcoming || toMinutes(upcomingExam.time) <= toMinutes(upcoming.start))) {
+    return {
+      eyebrow: `Сегодня · ${upcomingExam.kind || 'Сессия'}`,
+      title: upcomingExam.subject,
+      meta: sessionMeta(upcomingExam),
+      left: `Через ${duration(toMinutes(upcomingExam.time) - now.minutes)}`,
+      until: upcomingExam.time,
+      targetDate: now.date,
+      targetStart: upcomingExam.time,
+    };
+  }
+
   if (upcoming) {
     const isFirst = upcoming === entries[0];
     return {
@@ -144,9 +172,38 @@ function heroState() {
     };
   }
 
+  const untimedExam = todayEvents.find((ev) => !ev.time);
+  if (untimedExam) {
+    return {
+      eyebrow: `Сегодня · ${untimedExam.kind || 'Сессия'}`,
+      title: untimedExam.subject,
+      meta: sessionMeta(untimedExam),
+      until: '',
+      targetDate: now.date,
+      targetStart: '',
+    };
+  }
+
   const next = nextStudyDay(now.date);
   if (!next) return { eyebrow: 'Пар пока не видно', title: 'В расписании пусто', meta: '' };
   const nextEntries = attending(next).filter((entry) => entry.start);
+  const nextEvents = sessionEventsFor(next.date);
+  const hasDoneToday = Boolean(entries.length || todayEvents.length);
+  const eyebrow = hasDoneToday ? 'На сегодня всё' : (isSessionDay(today) ? 'Сегодня экзаменов нет' : 'Сегодня пар нет');
+
+  if (!nextEntries.length && nextEvents.length) {
+    const ev = nextEvents[0];
+    const when = relativeDay(next.date) ?? shortDate(next.date);
+    const kind = (ev.kind || 'сессия').toLowerCase();
+    return {
+      eyebrow,
+      title: `${when} ${kind}${ev.time ? `, ${ev.time}` : ''}`,
+      meta: [ev.room ? roomLabel(ev.room) : '', ev.subject].filter(Boolean).join(' · '),
+      targetDate: next.date,
+      targetStart: ev.time || '',
+    };
+  }
+
   const first = nextEntries[0] ?? attending(next)[0];
   const lastNext = nextEntries[nextEntries.length - 1];
   const nextSummary = nextEntries.length && lastNext?.end
@@ -155,7 +212,7 @@ function heroState() {
   const when = relativeDay(next.date) ?? shortDate(next.date);
   const arrive = first.pair ? `к ${first.pair} паре` : 'к началу';
   return {
-    eyebrow: entries.length ? 'На сегодня всё' : 'Сегодня пар нет',
+    eyebrow,
     title: `${when} ${arrive}, ${first.start}`,
     meta: [first.room ? roomLabel(first.room) : '', first.subject].filter(Boolean).join(' · '),
     dayEnd: nextSummary,
@@ -198,6 +255,10 @@ function freshnessNote() {
 
 function sessionEventsFor(dateIso) {
   return (state.data?.session?.events ?? []).filter((item) => item.date === dateIso);
+}
+
+function isSessionDay(day) {
+  return day?.stage_kind === 'session' || Boolean(day?.stage && /сесси/i.test(day.stage));
 }
 
 function sessionChipLabel() {
@@ -362,15 +423,21 @@ function renderDayList() {
   const title = relative ?? `${WEEKDAYS[dateParts(day.date).weekday]}`;
   const { day: number, month } = dateParts(day.date);
   const small = `${number} ${MONTHS[month]}${day.week ? ` · ${WEEK_NAMES[day.week].split(' ')[0]}` : ''}${day.short ? ' · сокращённый' : ''}${day.stage ? ` · ${day.stage}` : ''}`;
-  const sessionCards = sessionEventsFor(day.date).map((item) => `
-    <article class="lesson is-session">
+  const sessionCards = sessionEventsFor(day.date).map((item) => {
+    const details = [
+      item.room ? `<span class="lesson-room">${esc(roomLabel(item.room))}</span>` : '',
+      item.teacher ? esc(item.teacher) : '',
+    ].filter(Boolean).join(' · ');
+    return `
+    <article class="lesson is-session" data-start="${esc(item.time || '')}">
       <div class="lesson-time"><b>${esc(item.time || '—')}</b><span>${esc(item.kind || 'Сессия')}</span></div>
       <div class="lesson-body" style="--subject:var(--accent)">
         <div class="lesson-top"><span class="tag tag-info">🎓 ${esc(item.kind || 'Сессия')}</span></div>
         <h3>${esc(item.subject)}</h3>
-        ${item.room ? `<p><span class="lesson-room">${esc(roomLabel(item.room))}</span></p>` : ''}
+        ${details ? `<p>${details}</p>` : ''}
       </div>
-    </article>`);
+    </article>`;
+  });
 
   const entries = visible(day);
   const copyBtn = entries.length || sessionCards.length
@@ -378,7 +445,11 @@ function renderDayList() {
     : '';
   const heading = `<h2 class="section-title"><span>${esc(title)}</span><span class="section-side"><small>${esc(small)}</small>${copyBtn}</span></h2>`;
   if (!entries.length && !sessionCards.length) {
-    const reason = day.holiday ? `<strong>🎉 ${esc(day.holiday)}</strong>Пар нет` : '<strong>Пар нет</strong>Можно выдохнуть';
+    const reason = day.holiday
+      ? `<strong>🎉 ${esc(day.holiday)}</strong>Пар нет`
+      : isSessionDay(day)
+        ? `<strong>🎓 ${esc(day.stage || 'Сессия')}</strong>Экзаменов и пар нет`
+        : '<strong>Пар нет</strong>Можно выдохнуть';
     return `${heading}<div class="empty">${reason}</div>`;
   }
   const now = mskNow();
@@ -907,10 +978,13 @@ function renderSessionSheet() {
   if (!session) return '';
   const today = mskNow().date;
   const events = (session.events ?? []).filter((item) => item.date >= today);
-  const rows = events.map((item) => `
+  const rows = events.map((item) => {
+    const meta = [item.subject, item.teacher, item.room ? roomLabel(item.room) : ''].filter(Boolean).join(' · ');
+    return `
     <div class="grade-lesson">
-      <div><strong>${esc(shortDate(item.date))}${item.time ? ` · ${esc(item.time)}` : ''} · ${esc(item.kind || 'Сессия')}</strong><span>${esc(item.subject)}${item.room ? ` · ${esc(roomLabel(item.room))}` : ''}</span></div>
-    </div>`).join('');
+      <div><strong>${esc(shortDate(item.date))}${item.time ? ` · ${esc(item.time)}` : ''} · ${esc(item.kind || 'Сессия')}</strong><span>${esc(meta)}</span></div>
+    </div>`;
+  }).join('');
   const subjects = state.grades?.subjects ?? (state.grades ? [state.grades] : []);
   const debtsList = allMissingWorks();
   const totalDebts = debtsList.reduce((sum, item) => sum + item.works.length, 0);
@@ -1011,8 +1085,25 @@ function renderSearchResults(query) {
     return subjects ? `<span class="field-label">Предметы</span><div class="choices">${subjects}</div>` : '';
   }
   const hits = [];
+  for (const ev of state.data?.session?.events ?? []) {
+    if (ev.date < today) continue;
+    const hay = `${ev.subject} ${ev.teacher || ''} ${ev.room || ''} ${ev.kind || ''}`.toLowerCase().replaceAll('ё', 'е');
+    if (hay.includes(q)) {
+      hits.push({
+        day: ev.date,
+        entry: {
+          start: ev.time || '',
+          subject: `🎓 ${ev.kind || 'Сессия'}: ${ev.subject}`,
+          teacher: ev.teacher || '',
+          room: ev.room || '',
+        },
+      });
+      if (hits.length >= 12) break;
+    }
+  }
   for (const day of state.data?.days ?? []) {
     if (day.date < today) continue;
+    if (hits.length >= 12) break;
     for (const entry of attending(day)) {
       const hay = `${entry.subject} ${entry.teacher} ${entry.room}`.toLowerCase().replaceAll('ё', 'е');
       if (hay.includes(q)) {
@@ -1025,7 +1116,7 @@ function renderSearchResults(query) {
   const hwHits = allHomework().filter((h) => `${h.subject} ${h.text}`.toLowerCase().replaceAll('ё', 'е').includes(q)).slice(0, 5);
   const rows = hits.map(({ day, entry }) => `
     <button class="search-hit" data-action="jump-day" data-date="${day}" data-start="${esc(entry.start)}">
-      <strong>${esc(shortDate(day))} · ${esc(entry.start)} · ${esc(entry.subject)}</strong>
+      <strong>${esc(shortDate(day))}${entry.start ? ` · ${esc(entry.start)}` : ''} · ${esc(entry.subject)}</strong>
       <span>${esc([roomLabel(entry.room), entry.teacher].filter(Boolean).join(' · ') || 'в расписании')}</span>
     </button>`).join('');
   const hwRows = hwHits.map((h) => `
@@ -1034,7 +1125,7 @@ function renderSearchResults(query) {
       <span>${esc(h.text)}</span>
     </button>`).join('');
   if (!rows && !hwRows) return '<p class="grade-empty-note">Ничего не найдено</p>';
-  return `${rows ? `<span class="field-label">Ближайшие пары</span><section class="grade-card">${rows}</section>` : ''}
+  return `${rows ? `<span class="field-label">Ближайшие пары и экзамены</span><section class="grade-card">${rows}</section>` : ''}
     ${hwRows ? `<span class="field-label">Домашка</span><section class="grade-card">${hwRows}</section>` : ''}`;
 }
 
